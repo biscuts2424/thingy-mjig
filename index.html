@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Life Simulator</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    body {
+      font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      margin: 0;
+      padding: 24px;
+      background: #0f172a;
+      color: #e2e8f0;
+    }
+    header {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 28px;
+    }
+    .panel {
+      background: #111827;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.4);
+    }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 14px;
+      color: #cbd5f5;
+    }
+    input {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid #1f2937;
+      background: #0b1120;
+      color: inherit;
+    }
+    button {
+      padding: 10px 16px;
+      border-radius: 8px;
+      border: none;
+      background: #38bdf8;
+      color: #0f172a;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #0ea5e9;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+    @media (min-width: 900px) {
+      .layout {
+        grid-template-columns: 2fr 1fr;
+      }
+    }
+    .log {
+      max-height: 520px;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .year {
+      padding: 12px;
+      border-radius: 10px;
+      background: #0b1120;
+      border: 1px solid #1f2937;
+    }
+    .year h3 {
+      margin: 0 0 6px 0;
+    }
+    ul {
+      margin: 0;
+      padding-left: 20px;
+    }
+    .town-summary {
+      font-size: 13px;
+      color: #cbd5f5;
+      margin-top: 6px;
+    }
+    .legend {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .legend h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+    .card {
+      border-radius: 10px;
+      padding: 12px;
+      background: #0b1120;
+      border: 1px solid #1f2937;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Life Simulator</h1>
+    <p>Simulate humans, animals, cities, towns, and villages with diplomacy, weapons, and warfare.</p>
+  </header>
+
+  <div class="panel">
+    <div class="controls">
+      <label>
+        Years to simulate
+        <input type="number" id="years" value="10" min="1" max="100" />
+      </label>
+      <label>
+        Seed
+        <input type="number" id="seed" value="42" min="1" max="9999" />
+      </label>
+      <label>
+        Max events per year
+        <input type="number" id="maxEvents" value="10" min="3" max="25" />
+      </label>
+      <label style="justify-content:end;">
+        <span>&nbsp;</span>
+        <button id="run">Run Simulation</button>
+      </label>
+    </div>
+
+    <div class="layout">
+      <div class="log" id="log"></div>
+      <aside class="legend" id="legend"></aside>
+    </div>
+  </div>
+
+  <script>
+    const SettlementType = {
+      VILLAGE: "village",
+      TOWN: "town",
+      CITY: "city",
+    };
+
+    const RelationshipStatus = {
+      FRIENDLY: "friendly",
+      NEUTRAL: "neutral",
+      HOSTILE: "hostile",
+      AT_WAR: "at war",
+    };
+
+    function mulberry32(seed) {
+      let t = seed >>> 0;
+      return function () {
+        t += 0x6d2b79f5;
+        let r = Math.imul(t ^ (t >>> 15), 1 | t);
+        r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+        return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    class Random {
+      constructor(seed) {
+        this.random = mulberry32(seed);
+      }
+      randint(min, max) {
+        return Math.floor(this.random() * (max - min + 1)) + min;
+      }
+      choice(items) {
+        return items[this.randint(0, items.length - 1)];
+      }
+    }
+
+    class Weapon {
+      constructor(name, power, durability) {
+        this.name = name;
+        this.power = power;
+        this.durability = durability;
+      }
+      get isBroken() {
+        return this.durability === 0;
+      }
+    }
+
+    class Human {
+      constructor({ name, age, strength, diplomacy, crafting }) {
+        this.name = name;
+        this.age = age;
+        this.strength = strength;
+        this.diplomacy = diplomacy;
+        this.crafting = crafting;
+        this.weapons = [];
+        this.home = null;
+      }
+      effectivePower() {
+        return (
+          this.strength +
+          this.weapons.reduce((acc, weapon) => acc + (weapon.isBroken ? 0 : weapon.power), 0)
+        );
+      }
+      craftWeapon(rng) {
+        if (this.crafting < 4) return null;
+        const weaponTypes = [
+          ["spear", 2, 6],
+          ["axe", 3, 5],
+          ["bow", 2, 4],
+          ["sword", 4, 5],
+        ];
+        const [name, power, durability] = rng.choice(weaponTypes);
+        const qualityBonus = rng.randint(0, Math.max(0, this.crafting - 4));
+        const weapon = new Weapon(name, power + qualityBonus, durability + qualityBonus);
+        this.weapons.push(weapon);
+        return weapon;
+      }
+      ageOneYear() {
+        this.age += 1;
+        if (this.age > 50) {
+          this.strength = Math.max(1, this.strength - 1);
+        }
+      }
+    }
+
+    class Animal {
+      constructor(species, population, temperament) {
+        this.species = species;
+        this.population = population;
+        this.temperament = temperament;
+      }
+      hunted(amount) {
+        this.population = Math.max(0, this.population - amount);
+      }
+    }
+
+    class Town {
+      constructor({ name, settlementType, population, foodStores, defense, animals, resources }) {
+        this.name = name;
+        this.settlementType = settlementType;
+        this.population = population;
+        this.foodStores = foodStores;
+        this.defense = defense;
+        this.animals = animals;
+        this.resources = resources;
+        this.relationships = {};
+        this.reputation = 0;
+      }
+      totalPower() {
+        return this.population.reduce((acc, human) => acc + human.effectivePower(), 0) + this.defense;
+      }
+      foodConsumption() {
+        return this.population.length * 2;
+      }
+      harvest(rng) {
+        const base = rng.randint(5, 15) + this.population.length;
+        this.foodStores += base + (this.resources.farmland || 0);
+      }
+      build(rng) {
+        if ((this.resources.wood || 0) < 5) return null;
+        const project = rng.choice(["homes", "walls", "workshop", "market"]);
+        this.resources.wood -= 5;
+        if (project === "walls") {
+          this.defense += rng.randint(1, 3);
+        } else if (project === "homes") {
+          this.reputation += 1;
+        } else if (project === "workshop") {
+          this.resources.tools = (this.resources.tools || 0) + 2;
+        } else if (project === "market") {
+          this.reputation += 2;
+        }
+        return project;
+      }
+      forageAndHunt(rng) {
+        if (!this.animals.length) return 0;
+        const animal = rng.choice(this.animals);
+        const hunted = rng.randint(0, Math.max(1, Math.floor(animal.population / 6)));
+        animal.hunted(hunted);
+        this.foodStores += hunted;
+        return hunted;
+      }
+      updateRelationship(other, change) {
+        const current = this.relationships[other.name] || RelationshipStatus.NEUTRAL;
+        const scores = {
+          [RelationshipStatus.FRIENDLY]: 2,
+          [RelationshipStatus.NEUTRAL]: 0,
+          [RelationshipStatus.HOSTILE]: -2,
+          [RelationshipStatus.AT_WAR]: -4,
+        };
+        let score = scores[current] + change;
+        let status = RelationshipStatus.NEUTRAL;
+        if (score >= 2) status = RelationshipStatus.FRIENDLY;
+        else if (score <= -3) status = RelationshipStatus.AT_WAR;
+        else if (score <= -1) status = RelationshipStatus.HOSTILE;
+        this.relationships[other.name] = status;
+        return status;
+      }
+    }
+
+    class World {
+      constructor(towns, rng) {
+        this.towns = towns;
+        this.rng = rng;
+        this.year = 0;
+      }
+      step() {
+        const events = [];
+        this.year += 1;
+        for (const town of this.towns) {
+          town.harvest(this.rng);
+          const hunted = town.forageAndHunt(this.rng);
+          if (hunted) events.push(`${town.name} hunted ${hunted} animals.`);
+          const project = town.build(this.rng);
+          if (project) events.push(`${town.name} built ${project}.`);
+          for (const human of town.population) {
+            if (this.rng.random() < 0.3) {
+              const weapon = human.craftWeapon(this.rng);
+              if (weapon) events.push(`${human.name} forged a ${weapon.name} in ${town.name}.`);
+            }
+            human.ageOneYear();
+          }
+          this.consumeFood(town, events);
+        }
+        events.push(...this.diplomacyAndConflict());
+        return events;
+      }
+      consumeFood(town, events) {
+        const consumption = town.foodConsumption();
+        if (town.foodStores >= consumption) {
+          town.foodStores -= consumption;
+          return;
+        }
+        const shortage = consumption - town.foodStores;
+        town.foodStores = 0;
+        const losses = Math.min(town.population.length, Math.max(1, Math.floor(shortage / 2)));
+        if (losses) {
+          town.population = town.population.slice(0, -losses);
+          events.push(`${town.name} lost ${losses} people to famine.`);
+        }
+      }
+      diplomacyAndConflict() {
+        const events = [];
+        for (let i = 0; i < this.towns.length; i += 1) {
+          for (let j = i + 1; j < this.towns.length; j += 1) {
+            const town = this.towns[i];
+            const other = this.towns[j];
+            let change = this.rng.choice([-1, 0, 1]);
+            if (town.reputation > other.reputation) change += 1;
+            const status = town.updateRelationship(other, change);
+            other.updateRelationship(town, change);
+            if (status === RelationshipStatus.HOSTILE && this.rng.random() < 0.2) {
+              events.push(...this.declareWar(town, other));
+            }
+            if (status === RelationshipStatus.AT_WAR && this.rng.random() < 0.5) {
+              events.push(...this.battle(town, other));
+            }
+          }
+        }
+        return events;
+      }
+      declareWar(attacker, defender) {
+        attacker.relationships[defender.name] = RelationshipStatus.AT_WAR;
+        defender.relationships[attacker.name] = RelationshipStatus.AT_WAR;
+        return [`${attacker.name} declared war on ${defender.name}!`];
+      }
+      battle(attacker, defender) {
+        const events = [];
+        const attackPower = attacker.totalPower() + this.rng.randint(-5, 5);
+        const defensePower = defender.totalPower() + this.rng.randint(-5, 5);
+        if (attackPower > defensePower) {
+          const losses = Math.max(1, Math.floor(defensePower / 10));
+          defender.population = defender.population.slice(0, Math.max(0, defender.population.length - losses));
+          attacker.reputation += 2;
+          defender.reputation = Math.max(-5, defender.reputation - 2);
+          events.push(`${attacker.name} won a battle against ${defender.name} and seized supplies.`);
+          const seized = Math.floor(defender.foodStores / 3);
+          attacker.foodStores += seized;
+          defender.foodStores = Math.max(0, defender.foodStores - seized);
+        } else {
+          const losses = Math.max(1, Math.floor(attackPower / 12));
+          attacker.population = attacker.population.slice(0, Math.max(0, attacker.population.length - losses));
+          defender.reputation += 1;
+          events.push(`${defender.name} defended successfully against ${attacker.name}.`);
+        }
+        return events;
+      }
+    }
+
+    function seedWorld(rng) {
+      const animals = [
+        new Animal("deer", 30, 2),
+        new Animal("boar", 15, 4),
+        new Animal("wolves", 8, 5),
+      ];
+      const settlementTypes = [SettlementType.VILLAGE, SettlementType.TOWN, SettlementType.CITY];
+      const townNames = ["Oakridge", "Rivergate", "Sunspire"];
+      const towns = townNames.map((name, index) => {
+        const population = Array.from({ length: rng.randint(8, 14) }).map((_, i) =>
+          new Human({
+            name: `${name.slice(0, 2)}-${i}`,
+            age: rng.randint(16, 45),
+            strength: rng.randint(3, 8),
+            diplomacy: rng.randint(2, 7),
+            crafting: rng.randint(2, 7),
+          })
+        );
+        const town = new Town({
+          name,
+          settlementType: settlementTypes[index],
+          population,
+          foodStores: rng.randint(40, 80),
+          defense: rng.randint(5, 12),
+          animals: animals.map((animal) => new Animal(animal.species, animal.population, animal.temperament)),
+          resources: { wood: rng.randint(8, 15), farmland: rng.randint(4, 10) },
+        });
+        population.forEach((human) => {
+          human.home = town;
+        });
+        return town;
+      });
+      return new World(towns, rng);
+    }
+
+    function renderLegend(towns) {
+      const legend = document.getElementById("legend");
+      legend.innerHTML = "";
+      const title = document.createElement("h2");
+      title.textContent = "Settlement Overview";
+      legend.appendChild(title);
+      towns.forEach((town) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        const relationList = Object.entries(town.relationships)
+          .map(([name, status]) => `${name}: ${status}`)
+          .join(", ");
+        card.innerHTML = `
+          <strong>${town.name}</strong><br />
+          Type: ${town.settlementType}<br />
+          Population: ${town.population.length}<br />
+          Food: ${town.foodStores}<br />
+          Defense: ${town.defense}<br />
+          Relations: ${relationList || "None"}
+        `;
+        legend.appendChild(card);
+      });
+    }
+
+    function renderLog(year, events, towns, maxEvents) {
+      const log = document.getElementById("log");
+      const yearBlock = document.createElement("div");
+      yearBlock.className = "year";
+      const heading = document.createElement("h3");
+      heading.textContent = `Year ${year}`;
+      yearBlock.appendChild(heading);
+      const list = document.createElement("ul");
+      events.slice(0, maxEvents).forEach((event) => {
+        const item = document.createElement("li");
+        item.textContent = event;
+        list.appendChild(item);
+      });
+      if (events.length > maxEvents) {
+        const item = document.createElement("li");
+        item.textContent = `...and ${events.length - maxEvents} more events.`;
+        list.appendChild(item);
+      }
+      yearBlock.appendChild(list);
+      towns.forEach((town) => {
+        const summary = document.createElement("div");
+        summary.className = "town-summary";
+        const relations = Object.entries(town.relationships)
+          .map(([name, status]) => `${name}:${status}`)
+          .join(", ");
+        summary.textContent = `${town.name} (${town.settlementType}) pop=${town.population.length} food=${town.foodStores} defense=${town.defense} relations=[${relations}]`;
+        yearBlock.appendChild(summary);
+      });
+      log.appendChild(yearBlock);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function runSimulation() {
+      const years = Number(document.getElementById("years").value || 10);
+      const seed = Number(document.getElementById("seed").value || 42);
+      const maxEvents = Number(document.getElementById("maxEvents").value || 10);
+      const log = document.getElementById("log");
+      log.innerHTML = "";
+
+      const rng = new Random(seed);
+      const world = seedWorld(rng);
+      for (let year = 0; year < years; year += 1) {
+        const events = world.step();
+        renderLog(world.year, events, world.towns, maxEvents);
+      }
+      renderLegend(world.towns);
+    }
+
+    document.getElementById("run").addEventListener("click", runSimulation);
+    runSimulation();
+  </script>
+</body>
+</html>
