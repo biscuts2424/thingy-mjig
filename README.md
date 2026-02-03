@@ -4,6 +4,12 @@ A lightweight, text-based life simulator that models humans, animals, settlement
 
 ## Run
 
+### Browser (HTML)
+
+Open `index.html` in a browser to run the simulator with controls and a live event log.
+
+### Python
+
 ```bash
 python main.py
 ```
